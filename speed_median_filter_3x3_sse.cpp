@@ -1,8 +1,13 @@
-#include "stdafx.h"
-#include <stdio.h>
-#include <opencv2/opencv.hpp>
-using namespace std;
-using namespace cv;
+#include <immintrin.h>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <limits>
+
+#ifndef IMAGE_KERNELS_ONLY
+#include <opencv2/core.hpp>
+#include <opencv2/imgcodecs.hpp>
+#endif
 
 int ComparisonFunction(const void *X, const void *Y) {
 	unsigned char Dx = *(unsigned char *)X;
@@ -13,17 +18,19 @@ int ComparisonFunction(const void *X, const void *Y) {
 }
 
 void MedianBlur3X3_Ori(unsigned char *Src, unsigned char *Dest, int Width, int Height, int Stride) {
+	if (Width < 3 || Height < 3) return;
 	int Channel = Stride / Width;
+	if ((Channel != 1 && Channel != 3) || Stride % Width != 0) return;
 	if (Channel == 1) {
 		unsigned char Array[9];
 		for (int Y = 1; Y < Height - 1; Y++) {
-			unsigned char *LineP0 = Src + (Y - 1) * Stride + 1;
+			unsigned char *LineP0 = Src + (Y - 1) * Stride;
 			unsigned char *LineP1 = LineP0 + Stride;
 			unsigned char *LineP2 = LineP1 + Stride;
-			unsigned char *LinePD = Dest + Y * Stride + 1;
+			unsigned char *LinePD = Dest + Y * Stride;
 			for (int X = 1; X < Width - 1; X++) {
 				Array[0] = LineP0[X - 1];        Array[1] = LineP0[X];    Array[2] = LineP0[X + 1];
-				Array[3] = LineP1[X - 1];        Array[4] = LineP1[X];    Array[5] = LineP2[X + 1];
+				Array[3] = LineP1[X - 1];        Array[4] = LineP1[X];    Array[5] = LineP1[X + 1];
 				Array[6] = LineP2[X - 1];        Array[7] = LineP2[X];    Array[8] = LineP2[X + 1];
 				qsort(Array, 9, sizeof(unsigned char), &ComparisonFunction);
 				LinePD[X] = Array[4];
@@ -74,14 +81,16 @@ void Swap(int &X, int &Y) {
 }
 
 void MedianBlur3X3_Faster(unsigned char *Src, unsigned char *Dest, int Width, int Height, int Stride) {
+	if (Width < 3 || Height < 3) return;
 	int Channel = Stride / Width;
+	if ((Channel != 1 && Channel != 3) || Stride % Width != 0) return;
 	if (Channel == 1) {
 
 		for (int Y = 1; Y < Height - 1; Y++) {
-			unsigned char *LineP0 = Src + (Y - 1) * Stride + 1;
+			unsigned char *LineP0 = Src + (Y - 1) * Stride;
 			unsigned char *LineP1 = LineP0 + Stride;
 			unsigned char *LineP2 = LineP1 + Stride;
-			unsigned char *LinePD = Dest + Y * Stride + 1;
+			unsigned char *LinePD = Dest + Y * Stride;
 			for (int X = 1; X < Width - 1; X++) {
 				int Gray0, Gray1, Gray2, Gray3, Gray4, Gray5, Gray6, Gray7, Gray8;
 				Gray0 = LineP0[X - 1];        Gray1 = LineP0[X];    Gray2 = LineP0[X + 1];
@@ -216,7 +225,9 @@ inline void _mm_sort_ab(__m128i &a, __m128i &b) {
 }
 
 void MedianBlur3X3_Fastest(unsigned char *Src, unsigned char *Dest, int Width, int Height, int Stride) {
+	if (Width < 3 || Height < 3) return;
 	int Channel = Stride / Width;
+	if ((Channel != 1 && Channel != 3) || Stride % Width != 0) return;
 	int BlockSize = 16, Block = ((Width - 2)* Channel) / BlockSize;
 	for (int Y = 1; Y < Height - 1; Y++) {
 		unsigned char *LineP0 = Src + (Y - 1) * Stride + Channel;
@@ -246,11 +257,12 @@ void MedianBlur3X3_Fastest(unsigned char *Src, unsigned char *Dest, int Width, i
 			_mm_storeu_si128((__m128i *)LinePD, P4);
 		}
 
-		for (int X = Block * BlockSize; X < (Width - 2) * Channel; X++, LinePD++) {
+		// The vector loop already advanced all four pointers past the full blocks.
+		for (int X = 0; X < (Width - 2) * Channel - Block * BlockSize; X++) {
 			int Gray0, Gray1, Gray2, Gray3, Gray4, Gray5, Gray6, Gray7, Gray8;
-			Gray0 = LineP0[X - Block * BlockSize - Channel];        Gray1 = LineP0[X - Block * BlockSize];    Gray2 = LineP0[X - Block * BlockSize + Channel];
-			Gray3 = LineP1[X - Block * BlockSize - Channel];        Gray4 = LineP1[X - Block * BlockSize];    Gray5 = LineP1[X - Block * BlockSize + Channel];
-			Gray6 = LineP2[X - Block * BlockSize - Channel];        Gray7 = LineP2[X - Block * BlockSize];    Gray8 = LineP2[X - Block * BlockSize + Channel];
+			Gray0 = LineP0[X - Channel];        Gray1 = LineP0[X];    Gray2 = LineP0[X + Channel];
+			Gray3 = LineP1[X - Channel];        Gray4 = LineP1[X];    Gray5 = LineP1[X + Channel];
+			Gray6 = LineP2[X - Channel];        Gray7 = LineP2[X];    Gray8 = LineP2[X + Channel];
 
 			if (Gray1 > Gray2) Swap(Gray1, Gray2);
 			if (Gray4 > Gray5) Swap(Gray4, Gray5);
@@ -273,9 +285,6 @@ void MedianBlur3X3_Fastest(unsigned char *Src, unsigned char *Dest, int Width, i
 			if (Gray4 > Gray2) Swap(Gray4, Gray2);
 
 			LinePD[X] = Gray4;
-			LineP0 += 1;
-			LineP1 += 1;
-			LineP2 += 1;
 		}
 	}
 }
@@ -288,7 +297,9 @@ inline void _mm_sort_AB(__m256i &a, __m256i &b) {
 }
 
 void MedianBlur3X3_Fastest_AVX(unsigned char *Src, unsigned char *Dest, int Width, int Height, int Stride) {
+	if (Width < 3 || Height < 3) return;
 	int Channel = Stride / Width;
+	if ((Channel != 1 && Channel != 3) || Stride % Width != 0) return;
 	int BlockSize = 32, Block = ((Width - 2)* Channel) / BlockSize;
 	for (int Y = 1; Y < Height - 1; Y++) {
 		unsigned char *LineP0 = Src + (Y - 1) * Stride + Channel;
@@ -318,11 +329,12 @@ void MedianBlur3X3_Fastest_AVX(unsigned char *Src, unsigned char *Dest, int Widt
 			_mm256_storeu_si256((__m256i *)LinePD, P4);
 		}
 
-		for (int X = Block * BlockSize; X < (Width - 2) * Channel; X++, LinePD++) {
+		// The vector loop already advanced all four pointers past the full blocks.
+		for (int X = 0; X < (Width - 2) * Channel - Block * BlockSize; X++) {
 			int Gray0, Gray1, Gray2, Gray3, Gray4, Gray5, Gray6, Gray7, Gray8;
-			Gray0 = LineP0[X - Block * BlockSize - Channel];        Gray1 = LineP0[X - Block * BlockSize];    Gray2 = LineP0[X - Block * BlockSize + Channel];
-			Gray3 = LineP1[X - Block * BlockSize - Channel];        Gray4 = LineP1[X - Block * BlockSize];    Gray5 = LineP1[X - Block * BlockSize + Channel];
-			Gray6 = LineP2[X - Block * BlockSize - Channel];        Gray7 = LineP2[X - Block * BlockSize];    Gray8 = LineP2[X - Block * BlockSize + Channel];
+			Gray0 = LineP0[X - Channel];        Gray1 = LineP0[X];    Gray2 = LineP0[X + Channel];
+			Gray3 = LineP1[X - Channel];        Gray4 = LineP1[X];    Gray5 = LineP1[X + Channel];
+			Gray6 = LineP2[X - Channel];        Gray7 = LineP2[X];    Gray8 = LineP2[X + Channel];
 
 			if (Gray1 > Gray2) Swap(Gray1, Gray2);
 			if (Gray4 > Gray5) Swap(Gray4, Gray5);
@@ -345,33 +357,29 @@ void MedianBlur3X3_Fastest_AVX(unsigned char *Src, unsigned char *Dest, int Widt
 			if (Gray4 > Gray2) Swap(Gray4, Gray2);
 
 			LinePD[X] = Gray4;
-			LineP0 += 1;
-			LineP1 += 1;
-			LineP2 += 1;
 		}
 	}
 }
 
-int main() {
-	Mat src = imread("F:\\car.jpg");
-	int Height = src.rows;
-	int Width = src.cols;
-	unsigned char *Src = src.data;
-	unsigned char *Dest = new unsigned char[Height * Width * 3];
-	int Stride = Width * 3;
-	int Radius = 7;
-	int64 st = cvGetTickCount();
-	for (int i = 0; i <10; i++) {
-		//Mat temp = MaxFilter(src, Radius);
-		MedianBlur3X3_Fastest_AVX(Src, Dest, Width, Height, Stride);
+#ifndef IMAGE_KERNELS_ONLY
+int main(int argc, char** argv) {
+	if (argc != 3) {
+		std::fprintf(stderr, "Usage: %s INPUT OUTPUT\n", argv[0]);
+		return 2;
 	}
-	double duration = (cv::getTickCount() - st) / cv::getTickFrequency() * 100;
-	printf("%.5f\n", duration);
-	MedianBlur3X3_Fastest_AVX(Src, Dest, Width, Height, Stride);
-	Mat dst(Height, Width, CV_8UC3, Dest);
-	imshow("origin", src);
-	imshow("result", dst);
-	imwrite("F:\\res.jpg", dst);
-	waitKey(0);
-	return 0;
+	cv::Mat src = cv::imread(argv[1], cv::IMREAD_COLOR);
+	if (src.empty()) {
+		std::fprintf(stderr, "Cannot read %s\n", argv[1]);
+		return 1;
+	}
+	// The historical kernels use signed int byte offsets.
+	if (src.total() > std::numeric_limits<int>::max() / src.elemSize()) {
+		std::fprintf(stderr, "Image exceeds the supported byte range\n");
+		return 1;
+	}
+	if (!src.isContinuous()) src = src.clone();
+	cv::Mat dst = src.clone();  // Preserve the one-pixel border.
+	MedianBlur3X3_Fastest_AVX(src.data, dst.data, src.cols, src.rows, static_cast<int>(src.step[0]));
+	return cv::imwrite(argv[2], dst) ? 0 : 1;
 }
+#endif

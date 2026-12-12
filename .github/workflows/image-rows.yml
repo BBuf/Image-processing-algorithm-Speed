@@ -1,0 +1,45 @@
+name: x86 image rows
+on:
+  pull_request:
+    paths:
+      - 'speed_rgb2gray_sse.cpp'
+      - 'speed_median_filter_3x3_sse.cpp'
+      - 'tests/simd_rows.cpp'
+      - 'tests/check_images.py'
+      - '.github/workflows/image-rows.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'speed_rgb2gray_sse.cpp'
+      - 'speed_median_filter_3x3_sse.cpp'
+      - 'tests/simd_rows.cpp'
+      - 'tests/check_images.py'
+      - '.github/workflows/image-rows.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  simd:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Compare scalar and SIMD outputs with ASan and UBSan
+        run: |
+          grep -qw avx2 /proc/cpuinfo
+          g++ -std=c++17 -O1 -g -mavx2 -pthread -DIMAGE_KERNELS_ONLY \
+            -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
+            speed_rgb2gray_sse.cpp speed_median_filter_3x3_sse.cpp tests/simd_rows.cpp \
+            -o /tmp/simd-rows
+          /tmp/simd-rows
+
+      - name: Build and check OpenCV command-line programs
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libopencv-imgcodecs-dev
+          for program in speed_rgb2gray_sse speed_median_filter_3x3_sse; do
+            g++ -std=c++17 -O2 -mavx2 -pthread -I/usr/include/opencv4 "$program.cpp" \
+              -lopencv_imgcodecs -lopencv_core -o "/tmp/$program"
+          done
+          python3 tests/check_images.py /tmp/speed_rgb2gray_sse /tmp/speed_median_filter_3x3_sse
