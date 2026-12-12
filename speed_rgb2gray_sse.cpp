@@ -1,8 +1,17 @@
-#include "stdafx.h"
-#include <opencv2/opencv.hpp>
+#include <immintrin.h>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <limits>
+#include <algorithm>
 #include <future>
-using namespace std;
-using namespace cv;
+#include <thread>
+#include <vector>
+
+#ifndef IMAGE_KERNELS_ONLY
+#include <opencv2/core.hpp>
+#include <opencv2/imgcodecs.hpp>
+#endif
 
 //origin
 void RGB2Y(unsigned char *Src, unsigned char *Dest, int Width, int Height, int Stride) {
@@ -75,7 +84,8 @@ void RGB2Y_4(unsigned char *Src, unsigned char *Dest, int Width, int Height, int
 		unsigned char *LinePS = Src + Y * Stride;
 		unsigned char *LinePD = Dest + Y * Width;
 		int X = 0;
-		for (; X < Width - 12; X += 12, LinePS += 36) {
+		// Consume 12 pixels, but store 16 bytes. The tail overwrites the overlap.
+		for (; X <= Width - 16; X += 12, LinePS += 36) {
 			__m128i p1aL = _mm_mullo_epi16(_mm_cvtepu8_epi16(_mm_loadu_si128((__m128i *)(LinePS + 0))), _mm_setr_epi16(B_WT, G_WT, R_WT, B_WT, G_WT, R_WT, B_WT, G_WT)); //1
 			__m128i p2aL = _mm_mullo_epi16(_mm_cvtepu8_epi16(_mm_loadu_si128((__m128i *)(LinePS + 1))), _mm_setr_epi16(G_WT, R_WT, B_WT, G_WT, R_WT, B_WT, G_WT, R_WT)); //2
 			__m128i p3aL = _mm_mullo_epi16(_mm_cvtepu8_epi16(_mm_loadu_si128((__m128i *)(LinePS + 2))), _mm_setr_epi16(R_WT, B_WT, G_WT, R_WT, B_WT, G_WT, R_WT, B_WT)); //3
@@ -126,7 +136,8 @@ void RGB2Y_5(unsigned char *Src, unsigned char *Dest, int Width, int Height, int
 		unsigned char *LinePS = Src + Y * Stride;
 		unsigned char *LinePD = Dest + Y * Width;
 		int X = 0;
-		for (; X < Width - 15; X += 15, LinePS += 45)
+		// The last 16-byte load starts at byte 38, so require 54 input bytes.
+		for (; X <= Width - 18; X += 15, LinePS += 45)
 		{
 			__m128i p1aL = _mm_mullo_epi16(_mm_cvtepu8_epi16(_mm_loadu_si128((__m128i *)(LinePS + 0))), _mm_setr_epi16(B_WT, G_WT, R_WT, B_WT, G_WT, R_WT, B_WT, G_WT)); //1
 			__m128i p2aL = _mm_mullo_epi16(_mm_cvtepu8_epi16(_mm_loadu_si128((__m128i *)(LinePS + 1))), _mm_setr_epi16(G_WT, R_WT, B_WT, G_WT, R_WT, B_WT, G_WT, R_WT)); //2
@@ -203,7 +214,7 @@ constexpr uint16_t G_WT = static_cast<uint16_t>(32768.0 * G_WEIGHT + 0.5);
 constexpr uint16_t R_WT = static_cast<uint16_t>(32768.0 * R_WEIGHT + 0.5);
 static const __m256i weight_vec = _mm256_setr_epi16(B_WT, G_WT, R_WT, B_WT, G_WT, R_WT, B_WT, G_WT, R_WT, B_WT, G_WT, R_WT, B_WT, G_WT, R_WT, B_WT);
 
-void  _RGB2Y(unsigned char* Src, const int32_t Width, const int32_t start_row, const int32_t thread_stride, const int32_t Stride, unsigned char* Dest)
+static void rgb2y_rows(unsigned char* Src, const int32_t Width, const int32_t start_row, const int32_t thread_stride, const int32_t Stride, unsigned char* Dest)
 {
 	for (int Y = start_row; Y < start_row + thread_stride; Y++)
 	{
@@ -211,7 +222,8 @@ void  _RGB2Y(unsigned char* Src, const int32_t Width, const int32_t start_row, c
 		unsigned char *LinePS = Src + Y * Stride;
 		unsigned char *LinePD = Dest + Y * Width;
 		int X = 0;
-		for (; X < Width - 10; X += 10, LinePS += 30)
+		// The packed result covers 10 pixels but the store touches 16 bytes.
+		for (; X <= Width - 16; X += 10, LinePS += 30)
 		{
 			//B1 G1 R1 B2 G2 R2 B3 G3 R3 B4 G4 R4 B5 G5 R5 B6 
 			__m256i temp = _mm256_cvtepu8_epi16(_mm_loadu_si128((const __m128i*)(LinePS + 0)));
@@ -267,17 +279,11 @@ void  _RGB2Y(unsigned char* Src, const int32_t Width, const int32_t start_row, c
 			_mm_storeu_si128((__m128i *)(LinePD + X), h3);
 		}
 		for (; X < Width; X++, LinePS += 3) {
-			int tmpB = (B_WT * LinePS[0]) >> 14 + 1;
-			tmpB = max(min(255, tmpB), 0);
-
-			int tmpG = (G_WT * LinePS[1]) >> 14 + 1;
-			tmpG = max(min(255, tmpG), 0);
-
-			int tmpR = (R_WT * LinePS[2]) >> 14 + 1;
-			tmpR = max(min(255, tmpR), 0);
-
-			int tmp = tmpB + tmpG + tmpR;
-			LinePD[X] = max(min(255, tmp), 0);
+			// Match mulhrs: round each Q15 product before the saturated sum.
+			int b = (B_WT * LinePS[0] + 16384) >> 15;
+			int g = (G_WT * LinePS[1] + 16384) >> 15;
+			int r = (R_WT * LinePS[2] + 16384) >> 15;
+			LinePD[X] = static_cast<unsigned char>(std::min(255, b + g + r));
 		}
 	}
 }
@@ -285,42 +291,52 @@ void  _RGB2Y(unsigned char* Src, const int32_t Width, const int32_t start_row, c
 //avx2 
 void RGB2Y_6(unsigned char *Src, unsigned char *Dest, int width, int height, int stride)
 {
-	_RGB2Y(Src, width, 0, height, stride, Dest);
+	rgb2y_rows(Src, width, 0, height, stride, Dest);
 }
 
 //avx2 + std::async异步编程
 void RGB2Y_7(unsigned char *Src, unsigned char *Dest, int width, int height, int stride) {
-	const int32_t hw_concur = std::min(height >> 4, static_cast<int32_t>(std::thread::hardware_concurrency()));
-	std::vector<std::future<void>> fut(hw_concur);
-	const int thread_stride = (height - 1) / hw_concur + 1;
-	int i = 0, start = 0;
-	for (; i < std::min(height, hw_concur); i++, start += thread_stride)
-	{
-		fut[i] = std::async(std::launch::async, _RGB2Y, Src, width, start, thread_stride, stride, Dest);
+	if (height <= 0 || width <= 0) return;
+	// hardware_concurrency() is a hint and may be zero.
+	const unsigned limit = std::thread::hardware_concurrency();
+	const unsigned workers = std::max(1u, std::min(static_cast<unsigned>(height / 16), limit));
+	if (workers == 1) {
+		RGB2Y_6(Src, Dest, width, height, stride);
+		return;
 	}
-	for (int j = 0; j < i; ++j)
-		fut[j].wait();
+	const int rows = height / workers;
+	const unsigned extra = height % workers;
+	std::vector<std::future<void>> jobs;
+	jobs.reserve(workers);
+	int start = 0;
+	for (unsigned i = 0; i < workers; ++i) {
+		const int count = rows + (i < extra);
+		jobs.emplace_back(std::async(std::launch::async, rgb2y_rows,
+			Src, width, start, count, stride, Dest));
+		start += count;
+	}
+	for (auto& job : jobs) job.get();
 }
 
-int main() {
-	Mat src = imread("F:\\car.jpg");
-	int Height = src.rows;
-	int Width = src.cols;
-	unsigned char *Src = src.data;
-	unsigned char *Dest = new unsigned char[Height * Width];
-	int Stride = Width * 3;
-	int Radius = 11;
-	int64 st = cvGetTickCount();
-	for (int i = 0; i < 100; i++) {
-		RGB2Y_3(Src, Dest, Width, Height, Stride);
+#ifndef IMAGE_KERNELS_ONLY
+int main(int argc, char** argv) {
+	if (argc != 3) {
+		std::fprintf(stderr, "Usage: %s INPUT OUTPUT\n", argv[0]);
+		return 2;
 	}
-	double duration = (cv::getTickCount() - st) / cv::getTickFrequency() * 10;
-	printf("%.5f\n", duration);
-	RGB2Y_5(Src, Dest, Width, Height, Stride);
-	Mat dst(Height, Width, CV_8UC1, Dest);
-	imshow("origin", src);
-	imshow("result", dst);
-	imwrite("F:\\res.jpg", dst);
-	waitKey(0);
-	return 0;
+	cv::Mat src = cv::imread(argv[1], cv::IMREAD_COLOR);
+	if (src.empty()) {
+		std::fprintf(stderr, "Cannot read %s\n", argv[1]);
+		return 1;
+	}
+	// The historical kernels use signed int byte offsets.
+	if (src.total() > std::numeric_limits<int>::max() / src.elemSize()) {
+		std::fprintf(stderr, "Image exceeds the supported byte range\n");
+		return 1;
+	}
+	if (!src.isContinuous()) src = src.clone();
+	cv::Mat dst(src.rows, src.cols, CV_8UC1);
+	RGB2Y_7(src.data, dst.data, src.cols, src.rows, static_cast<int>(src.step[0]));
+	return cv::imwrite(argv[2], dst) ? 0 : 1;
 }
+#endif
